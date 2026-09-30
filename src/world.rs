@@ -11,7 +11,10 @@ struct World {
 
 impl World {
     pub fn new(gravity: Vec3) -> Self {
-        Self(gravity, Vec::new())
+        Self {
+            gravity,
+            bodies: Vec::new(),
+        }
     }
 
     pub fn add(&mut self, body: RigidBody) -> usize {

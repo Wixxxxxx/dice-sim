@@ -1,5 +1,11 @@
 use glam::{Mat3, Vec3};
 
+// convex shape described only by its furthest point along a
+// local space cenetered on the body origin
+pub trait Support {
+    fn support(&self, direction: Vec3) -> Vec3;
+}
+
 /// Axis-aligned box, centered on the origin, in local body space.
 ///
 /// The only shape so far. When a second shape (Sphere, Capsule, ...)
@@ -11,23 +17,23 @@ pub struct Cuboid {
     pub half_extents: Vec3,
 }
 
-impl Cuboid {
-    /// A cube: equal half-extent on every axis.
-    pub fn cube(half_extent: f32) -> Self {
-        Self {
-            half_extents: Vec3::splat(half_extent),
-        }
-    }
-
-    /// Furthest point of the shape, in local space, along `direction`.
-    /// generalizes to shapes (spheres, capsules, hulls)
-    pub fn support(&self, direction: Vec3) -> Vec3 {
+impl Support for Cuboid {
+    fn support(&self, direction: Vec3) -> Vec3 {
         // Maximizing dot(p, direction) subject to -h_i <= p_i <= h_i is
         // separable per axis: the maximizing corner has, on each axis,
         // the half-extent's magnitude with the sign of `direction`'s
         // component on that axis — exactly what copysign computes,
         // without needing to check all 8 corners.
         self.half_extents.copysign(direction)
+    }
+}
+
+impl Cuboid {
+    /// A cube: equal half-extent on every axis.
+    pub fn cube(half_extent: f32) -> Self {
+        Self {
+            half_extents: Vec3::splat(half_extent),
+        }
     }
 
     /// Inertia tensor about the center of mass, in local space, for the

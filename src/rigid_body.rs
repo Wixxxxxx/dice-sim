@@ -1,6 +1,7 @@
 use glam::{Mat3, Quat, Vec3};
 
 use crate::shape::Cuboid;
+use crate::shape::Support;
 
 /// A rigid body: a shape plus the minimal state needed to place and move
 /// it. Vertices, faces, and world-space inertia are all *derived* from
