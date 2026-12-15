@@ -1,12 +1,30 @@
 [package]
-name = "zilzal"
+name = "dice-sim"
 version = "0.1.0"
 edition = "2024"
+description = "A drilled-pip die on a felt table: GJK rigid-body simulation, checked against analytic bias theory"
+license = "MIT"
+default-run = "dice-sim"
+
+[lib]
+name = "dice_sim"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bytemuck = { version = "1.25.2", features = ["derive"] }
-glam = "0.33.5"
-pollster = "1.0.1"
-wgpu = "26.0.1"
-winit = "0.30.13"
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-wgpu = "0.38"
+egui-winit = "0.38"
+glam = { version = "0.33.5", features = ["bytemuck"] }
+png = "0.18.1"
+pollster = "1"
+wgpu = "30"
+winit = "0.30"
+
+[profile.release]
+debug = 1
+
+# The physics is unusable for statistics without optimisation, so the test
+# suite gets it too.
+[profile.dev]
+opt-level = 2

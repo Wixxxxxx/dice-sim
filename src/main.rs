@@ -1,153 +1,130 @@
-mod renderer;
+mod app;
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::Instant;
 
-use glam::{Quat, Vec3};
-use renderer::Renderer;
-use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
-use zilzal::RigidBody;
+use anyhow::{Context, bail};
+use dice_sim::DieSpec;
+use dice_sim::lab::{Lab, Setup};
+use dice_sim::roll::ThrowStyle;
+use dice_sim::stats::{chi_squared, frequencies, p_value, p_value_one_fitted};
+use dice_sim::theory::{bias_slope, bias_slope_error, quasi_static, symmetric_law};
 
-/// Fixed simulation timestep. The renderer presents on vsync, which may be
-/// faster or slower than this, so the two are decoupled by an accumulator.
-const DT: f32 = 1.0 / 60.0;
-const FRAME: Duration = Duration::from_nanos((DT * 1e9) as u64);
+const USAGE: &str = "\
+Usage: dice-sim [COMMAND] [OPTIONS]
 
-/// If the app is starved (window drag, breakpoint), don't try to replay the
-/// whole gap — that would be a burst of steps and a visible jump.
-const MAX_STEPS_PER_FRAME: u32 = 5;
+Commands:
+  (none)            Open the window
+  analyze           Roll in bulk and compare with theory
+  snapshot FILE     Save a picture of the window as a PNG
 
-/// World-space force and torque applied as an opening burn, then released so
-/// the body coasts. A one-step impulse would need implausibly large numbers
-/// to produce visible motion at `DT`, so it's spread over `BURN_SECONDS`.
-/// Nothing decelerates the body afterwards — no gravity, no contacts — so the
-/// force is kept small: it coasts out of frame after roughly half a minute.
-const BURN_SECONDS: f32 = 0.5;
-const FORCE: Vec3 = Vec3::new(0.08, 0.12, 0.0);
-const TORQUE: Vec3 = Vec3::new(1.2, 2.4, 0.6);
-
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
-    body: RigidBody,
-    /// Simulated time, used only to decide when the burn ends.
-    sim_time: f32,
-    accumulator: f32,
-    last_tick: Instant,
-    next_frame: Instant,
-}
-
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            body: RigidBody::cube(Vec3::ZERO, Quat::IDENTITY, 1.0, 1.0),
-            sim_time: 0.0,
-            accumulator: 0.0,
-            last_tick: Instant::now(),
-            next_frame: Instant::now(),
-        }
-    }
-
-    fn advance(&mut self) {
-        let now = Instant::now();
-        self.accumulator += (now - self.last_tick).as_secs_f32();
-        self.last_tick = now;
-
-        let mut steps = 0;
-        while self.accumulator >= DT && steps < MAX_STEPS_PER_FRAME {
-            if self.sim_time < BURN_SECONDS {
-                self.body.apply_force(FORCE);
-                self.body.apply_torque(TORQUE);
-            }
-
-            // No gravity yet — that's the next piece of work.
-            self.body.integrate(Vec3::ZERO, DT);
-            self.sim_time += DT;
-            self.accumulator -= DT;
-            steps += 1;
-        }
-
-        // Drop any backlog we refused to simulate, so it can't accumulate.
-        if steps == MAX_STEPS_PER_FRAME {
-            self.accumulator = 0.0;
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let attrs = Window::default_attributes()
-            .with_title("zilzal — torque-free cube")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 700));
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .expect("failed to create window"),
-        );
-
-        let renderer = pollster::block_on(Renderer::new(window.clone(), &self.body.shape))
-            .expect("failed to initialise wgpu");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.last_tick = Instant::now();
-        self.next_frame = Instant::now();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-
-            WindowEvent::Resized(size) => {
-                if let Some(r) = self.renderer.as_mut() {
-                    r.resize(size.width, size.height);
-                }
-            }
-
-            WindowEvent::RedrawRequested => {
-                self.advance();
-
-                if let Some(r) = self.renderer.as_mut() {
-                    match r.render(&self.body) {
-                        Ok(()) => {}
-                        // The swapchain went stale (resize, display change):
-                        // rebuild it and pick the frame up on the next tick.
-                        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                            r.reconfigure()
-                        }
-                        Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
-                        Err(e) => eprintln!("surface error: {e}"),
-                    }
-                }
-
-                self.next_frame = Instant::now() + FRAME;
-            }
-
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if Instant::now() >= self.next_frame {
-            if let Some(w) = self.window.as_ref() {
-                w.request_redraw();
-            }
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-    }
-}
+Options:
+  --load X          Exaggerate the centre-of-mass offset X times (default 1)
+  --rolls N         Rolls per experiment (default 1000000; snapshot 200000)
+  --at SECONDS      snapshot: catch the throw in mid-air instead of at rest
+  --seed N          snapshot: which throw to show";
 
 fn main() -> anyhow::Result<()> {
-    let event_loop = EventLoop::new()?;
-    event_loop.run_app(&mut App::new())?;
-    Ok(())
+    let mut words = Vec::new();
+    let mut setup = Setup::default();
+    let (mut rolls, mut at, mut seed) = (None, None, 1);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--load" => setup.spec.load = value()?.parse()?,
+            "--rolls" => rolls = Some(value()?.parse()?),
+            "--at" => at = Some(value()?.parse()?),
+            "--seed" => seed = value()?.parse()?,
+            a if a.starts_with('-') => bail!("unknown option {a}\n\n{USAGE}"),
+            _ => words.push(arg),
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words[..] {
+        [] => app::run(setup),
+        ["analyze"] => {
+            analyze(setup, rolls.unwrap_or(1_000_000));
+            Ok(())
+        }
+        ["snapshot", file] => app::snapshot(
+            setup,
+            rolls.unwrap_or(200_000),
+            at,
+            seed,
+            &PathBuf::from(file),
+        ),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn analyze(setup: Setup, rolls: u64) {
+    let undrilled = DieSpec {
+        pip_depth: 0.0,
+        ..setup.spec
+    };
+    experiment(
+        "Undrilled die, hand throws (control: must be fair)",
+        Setup {
+            spec: undrilled,
+            ..setup
+        },
+        rolls,
+    );
+    experiment(
+        "Drilled die, gentle tip-over (the case theory solves exactly)",
+        Setup {
+            style: ThrowStyle::GENTLE,
+            ..setup
+        },
+        rolls,
+    );
+    experiment("Drilled die, hand throws", setup, rolls);
+}
+
+fn experiment(title: &str, setup: Setup, rolls: u64) {
+    let start = Instant::now();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut lab = Lab::start(setup, threads, rolls, false);
+    lab.join();
+    let (counts, die) = (lab.tally(), lab.die());
+    let (seen, theory) = (frequencies(&counts), quasi_static(die));
+
+    println!("\n{title}");
+    println!(
+        "  {} rolls in {:.0} s",
+        app::thousands(rolls),
+        start.elapsed().as_secs_f64()
+    );
+    println!("  face   simulated      ± 1σ    quasi-static");
+    for i in 0..6 {
+        let sigma = (seen[i] * (1.0 - seen[i]) / rolls as f64).sqrt();
+        println!(
+            "     {}    {:.5}   {:.5}         {:.5}",
+            i + 1,
+            seen[i],
+            sigma,
+            theory[i]
+        );
+    }
+    let fair = chi_squared(&counts, &[1.0 / 6.0; 6]);
+    println!("  fair die             p = {:.2e}", p_value(fair));
+    if setup.spec.pip_depth > 0.0 {
+        let slope = bias_slope(die, &seen);
+        let law = chi_squared(&counts, &symmetric_law(die, slope));
+        println!(
+            "  quasi-static theory  p = {:.2e}",
+            p_value(chi_squared(&counts, &theory))
+        );
+        println!("  5:3:1 symmetry law   p = {:.2e}", p_value_one_fitted(law));
+        println!(
+            "  bias slope κ         {slope:.4} ± {:.4} simulated, {:.4} quasi-static",
+            bias_slope_error(die, rolls),
+            bias_slope(die, &theory)
+        );
+    }
 }
