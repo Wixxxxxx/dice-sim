@@ -12,6 +12,16 @@ cargo run --release -- snapshot out.png           # a picture, no window
 
 In the window, drag to orbit, scroll to zoom and press Space to throw.
 
+### In a browser
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130   # must match Cargo.lock
+web/build.sh serve                                 # http://localhost:8080
+```
+
+It needs WebGPU. The bulk rolls run in web workers without shared memory, so `web/dist` can go on any static host with no special headers.
+
 ## What it finds
 
 Drilling six pips removes more material than drilling one, so the centre of mass moves towards the low faces and the high faces come up more often. In a 16 mm die with 1 mm deep unfilled pips the shift is 45, 27 and 9 µm along the 1–6, 2–5 and 3–4 axes.
@@ -58,4 +68,4 @@ Restitution (0.45), friction (0.35) and the contact patch are plausible values f
 
 ## Layout
 
-`src/` is a graphics-free library (`world.rs` is the physics, `theory.rs` the analysis, `lab.rs` the background experiments). `src/app/` is the window, and `src/scene.wgsl` ray traces the same die geometry the physics rolls.
+`src/` is a graphics-free library (`world.rs` is the physics, `theory.rs` the analysis, `lab.rs` the background experiments). `src/app/` is the window (`web.rs` is the browser's side of it), and `src/scene.wgsl` ray traces the same die geometry the physics rolls.

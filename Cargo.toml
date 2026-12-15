@@ -14,12 +14,33 @@ anyhow = "1.0.105"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = "0.38"
-egui-winit = "0.38"
+egui-winit = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
 glam = { version = "0.33.5", features = ["bytemuck"] }
-png = "0.18.1"
-pollster = "1"
+web-time = "1.1"
 wgpu = "30"
 winit = "0.30"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png = "0.18.1"
+pollster = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "console",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "MessageEvent",
+    "Navigator",
+    "Window",
+    "Worker",
+    "WorkerOptions",
+    "WorkerType",
+] }
 
 [profile.release]
 debug = 1
@@ -28,3 +49,10 @@ debug = 1
 # suite gets it too.
 [profile.dev]
 opt-level = 2
+
+# The browser build, where download size matters.
+[profile.web]
+inherits = "release"
+debug = false
+lto = true
+codegen-units = 1

@@ -1,7 +1,5 @@
 //! The analysis panel: basin maps, bias chart and controls.
 
-use std::time::{Duration, Instant};
-
 use dice_sim::die::FACE_NORMALS;
 use dice_sim::lab::{Lab, MAP_HEIGHT, MAP_WIDTH, Setup, pixel_direction};
 use dice_sim::projection::{project, unproject};
@@ -15,6 +13,8 @@ use egui::{
     Align2, Button, Color32, ColorImage, FontId, Pos2, Rect, RichText, Sense, Shape, Slider,
     Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
+
+use web_time::{Duration, Instant};
 
 use super::live::Live;
 

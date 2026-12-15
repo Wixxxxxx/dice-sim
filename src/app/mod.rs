@@ -3,22 +3,27 @@
 mod live;
 mod panel;
 mod scene;
+#[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use dice_sim::lab::{Lab, Setup};
+use web_time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use live::Live;
 use panel::Panel;
 use scene::{Camera, Scene};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use panel::thousands;
+#[cfg(not(target_arch = "wasm32"))]
 pub use snapshot::snapshot;
 
 /// Enough to resolve the bias of a real die; after this the workers stop.
@@ -34,7 +39,7 @@ struct View {
     camera: Camera,
     panel: Panel,
     live: Live,
-    lab: Lab,
+    lab: Arc<Lab>,
     settled_at: Option<Instant>,
 }
 
@@ -43,7 +48,7 @@ impl View {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         setup: Setup,
-        lab: Lab,
+        lab: Arc<Lab>,
         seed: u64,
     ) -> Self {
         let egui = egui::Context::default();
@@ -165,11 +170,16 @@ impl View {
     }
 }
 
-fn start_lab(setup: Setup) -> Lab {
+#[cfg(not(target_arch = "wasm32"))]
+fn start_lab(setup: Setup) -> Arc<Lab> {
     // Leave room for the window and the operating system.
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    Lab::start(setup, cores.saturating_sub(2), MAX_ROLLS, true)
+    let threads = cores.saturating_sub(2);
+    Arc::new(Lab::start(setup, threads, MAX_ROLLS, true))
 }
+
+#[cfg(target_arch = "wasm32")]
+use web::start_lab;
 
 struct Gpu {
     window: Arc<Window>,
@@ -204,8 +214,8 @@ impl Gpu {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let seed = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
         let view = View::new(&device, config.format, setup, start_lab(setup), seed);
         let input = egui_winit::State::new(
@@ -261,28 +271,58 @@ impl Gpu {
     }
 }
 
+/// The GPU, once it is ready. Browsers only hand it over asynchronously.
+type Ready = anyhow::Result<Gpu>;
+
 struct App {
     setup: Setup,
+    ready: EventLoopProxy<Ready>,
+    started: bool,
     gpu: Option<Gpu>,
     error: Option<anyhow::Error>,
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<Ready> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gpu.is_some() {
+        if std::mem::replace(&mut self.started, true) {
             return;
         }
-        let attributes = Window::default_attributes()
-            .with_title("Dice Sim")
+        let attributes = Window::default_attributes().with_title("Dice Sim");
+        #[cfg(not(target_arch = "wasm32"))]
+        let attributes = attributes
             .with_inner_size(winit::dpi::LogicalSize::new(1360, 860))
             .with_min_inner_size(winit::dpi::LogicalSize::new(800, 500));
-        let gpu = event_loop
-            .create_window(attributes)
-            .map_err(anyhow::Error::from)
-            .and_then(|w| pollster::block_on(Gpu::new(Arc::new(w), self.setup)));
-        match gpu {
-            Ok(gpu) => self.gpu = Some(gpu),
+        // On the web the page's style sheet sizes the canvas.
+        #[cfg(target_arch = "wasm32")]
+        let attributes = web::in_page(attributes);
+
+        let window = event_loop.create_window(attributes);
+        let (setup, ready) = (self.setup, self.ready.clone());
+        let start = async move {
+            let gpu = match window {
+                Ok(window) => Gpu::new(Arc::new(window), setup).await,
+                Err(e) => Err(e.into()),
+            };
+            // This fails only if the event loop, and so the app, is gone.
+            let _ = ready.send_event(gpu);
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        pollster::block_on(start);
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(start);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, ready: Ready) {
+        match ready {
+            Ok(mut gpu) => {
+                // The window may have been resized while we waited.
+                let size = gpu.window.inner_size();
+                gpu.resize(size.width, size.height);
+                self.gpu = Some(gpu);
+            }
             Err(e) => {
+                #[cfg(target_arch = "wasm32")]
+                web::show_error(&e);
                 self.error = Some(e);
                 event_loop.exit();
             }
@@ -318,11 +358,24 @@ impl ApplicationHandler for App {
 }
 
 pub fn run(setup: Setup) -> anyhow::Result<()> {
-    let mut app = App {
+    let event_loop = EventLoop::with_user_event().build()?;
+    let app = App {
         setup,
+        ready: event_loop.create_proxy(),
+        started: false,
         gpu: None,
         error: None,
     };
-    EventLoop::new()?.run_app(&mut app)?;
-    app.error.map_or(Ok(()), Err)
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = app;
+        event_loop.run_app(&mut app)?;
+        app.error.map_or(Ok(()), Err)
+    }
 }

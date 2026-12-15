@@ -1,6 +1,7 @@
 //! Draw the window's contents to a PNG, without a window.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use dice_sim::lab::{Lab, Setup};
 
@@ -46,7 +47,7 @@ pub fn snapshot(
     });
     let target = texture.create_view(&Default::default());
 
-    let mut view = View::new(&device, FORMAT, setup, lab, seed);
+    let mut view = View::new(&device, FORMAT, setup, Arc::new(lab), seed);
     view.panel.auto_throw = false;
     let mut frames = 0;
     loop {

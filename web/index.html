@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dice Sim</title>
+    <meta
+      name="description"
+      content="A drilled-pip die on a felt casino table, checked against the theory of its bias."
+    />
+    <link rel="icon" href="data:," />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #191919;
+        color: #efefef;
+        font: 16px/1.5 system-ui, sans-serif;
+      }
+      #view {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        outline: none;
+        touch-action: none;
+      }
+      #message {
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        width: fit-content;
+        height: fit-content;
+        max-width: 32em;
+        padding: 1em;
+        text-align: center;
+      }
+      #message[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <p id="message" role="status">Loading the table…</p>
+    <script type="module">
+      import init from "./dice-sim.js";
+
+      const message = document.getElementById("message");
+      if (!(await navigator.gpu?.requestAdapter())) {
+        message.textContent =
+          "This sim needs WebGPU, which is not available here. " +
+          "Try a current version of Chrome or Edge, or Safari 26 or later.";
+      } else {
+        try {
+          await init();
+          message.hidden = true;
+          document.getElementById("view").focus();
+        } catch (error) {
+          message.textContent = `The sim could not start: ${error}`;
+        }
+      }
+    </script>
+  </body>
+</html>
