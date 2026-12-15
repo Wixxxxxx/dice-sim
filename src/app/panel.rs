@@ -18,7 +18,43 @@ use web_time::{Duration, Instant};
 
 use super::live::Live;
 
-pub const WIDTH: f32 = 430.0;
+const WIDTH: f32 = 430.0;
+/// Screens with a shorter side below this, in points, are phones.
+const PHONE: f32 = 480.0;
+
+/// Where the panel goes.
+pub struct Layout {
+    /// One section at a time behind tabs, with controls sized for fingers.
+    pub small: bool,
+    /// Under the table rather than beside it.
+    pub below: bool,
+    /// Width, or height if `below`.
+    pub size: f32,
+}
+
+impl Layout {
+    pub fn fit(screen: Vec2) -> Self {
+        let small = screen.min_elem() < PHONE;
+        let below = small && screen.y > screen.x;
+        let size = if below {
+            // Enough for the tallest section where there is room for it.
+            TALLEST.clamp(0.5 * screen.y, 0.62 * screen.y)
+        } else {
+            WIDTH.min(0.5 * screen.x)
+        };
+        Self { small, below, size }
+    }
+}
+
+/// Height of the panel on a phone with its tallest section open.
+const TALLEST: f32 = 400.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Odds,
+    Map,
+    Settings,
+}
 
 const SURFACE: Color32 = Color32::from_rgb(0x19, 0x19, 0x19);
 const INK: Color32 = Color32::from_rgb(0xef, 0xef, 0xef);
@@ -58,6 +94,7 @@ pub struct Panel {
     refreshed: Option<Instant>,
     /// The finished map needs no more refreshing.
     map_final: bool,
+    tab: Tab,
 }
 
 /// A face index per pixel, with its texture.
@@ -108,6 +145,7 @@ impl Panel {
             analytic: Map::new(ctx, "analytic"),
             refreshed: None,
             map_final: false,
+            tab: Tab::Odds,
         }
     }
 
@@ -131,24 +169,62 @@ impl Panel {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, lab: &Lab, live: &Live) -> Actions {
+    pub fn show(&mut self, ui: &mut Ui, lab: &Lab, live: &Live, small: bool) -> Actions {
         let mut actions = Actions::default();
         self.refresh_maps(lab);
+        if small {
+            self.show_small(ui, lab, live, &mut actions);
+            return actions;
+        }
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(8.0);
-            self.roll_row(ui, live, &mut actions);
+            self.roll_row(ui, live, &mut actions, false);
             ui.separator();
-            self.maps(ui, lab, &mut actions);
+            self.maps(ui, lab, &mut actions, false);
             ui.separator();
             bias(ui, lab);
             ui.separator();
-            self.controls(ui, lab.die(), &mut actions);
+            self.controls(ui, lab.die(), &mut actions, false);
         });
         actions
     }
 
-    fn roll_row(&mut self, ui: &mut Ui, live: &Live, actions: &mut Actions) {
+    /// For phones. Each section fits without scrolling, because a finger that
+    /// scrolls would also catch the sliders on its way.
+    fn show_small(&mut self, ui: &mut Ui, lab: &Lab, live: &Live, actions: &mut Actions) {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.y = 32.0;
+        spacing.button_padding = vec2(10.0, 6.0);
+        spacing.icon_width = 20.0;
+        ui.style_mut().interaction.selectable_labels = false;
+
+        ui.add_space(4.0);
+        self.roll_row(ui, live, actions, true);
+        let width = (ui.available_width() - 16.0) / 3.0;
+        ui.horizontal(|ui| {
+            for (tab, name) in [
+                (Tab::Odds, "Odds"),
+                (Tab::Map, "Map"),
+                (Tab::Settings, "Settings"),
+            ] {
+                let button = Button::selectable(self.tab == tab, name).min_size(vec2(width, 32.0));
+                if ui.add(button).clicked() {
+                    self.tab = tab;
+                }
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt(self.tab as u8)
+            .show(ui, |ui| match self.tab {
+                Tab::Odds => bias(ui, lab),
+                Tab::Map => self.maps(ui, lab, actions, true),
+                Tab::Settings => self.controls(ui, lab.die(), actions, true),
+            });
+    }
+
+    fn roll_row(&mut self, ui: &mut Ui, live: &Live, actions: &mut Actions, small: bool) {
         ui.horizontal(|ui| {
             let label = match live.result {
                 Some(face) => format!("Rolled {}", face + 1),
@@ -159,10 +235,17 @@ impl Panel {
                 ui.label(RichText::new(label).size(20.0).strong());
             });
             actions.throw = ui
-                .add(Button::new("Throw").min_size(vec2(64.0, 26.0)))
+                .add(Button::new("Throw").min_size(if small {
+                    vec2(104.0, 38.0)
+                } else {
+                    vec2(64.0, 26.0)
+                }))
                 .on_hover_text("Space")
                 .clicked();
             ui.checkbox(&mut self.auto_throw, "Repeat");
+            if small {
+                return; // the speed is under Settings
+            }
             ui.spacing_mut().slider_width = 60.0;
             ui.add(
                 Slider::new(&mut self.speed, 0.05..=1.0)
@@ -173,7 +256,7 @@ impl Panel {
         });
     }
 
-    fn maps(&mut self, ui: &mut Ui, lab: &Lab, actions: &mut Actions) {
+    fn maps(&mut self, ui: &mut Ui, lab: &Lab, actions: &mut Actions, small: bool) {
         heading(ui, "Basin map");
         note(
             ui,
@@ -208,7 +291,8 @@ impl Panel {
 
         ui.horizontal(|ui| {
             let mut mm = self.setup.drop_height * 1e3;
-            actions.restart |= knob(ui, &mut mm, 0.0..=100.0, 1.0, " mm", "Drop height", "");
+            let name = ["Drop height", ""];
+            actions.restart |= knob(ui, &mut mm, 0.0..=100.0, 1.0, " mm", name, small);
             self.setup.drop_height = mm * 1e-3;
         });
     }
@@ -257,8 +341,13 @@ impl Panel {
         });
     }
 
-    fn controls(&mut self, ui: &mut Ui, die: &Die, actions: &mut Actions) {
-        heading(ui, "Die and table");
+    fn controls(&mut self, ui: &mut Ui, die: &Die, actions: &mut Actions, small: bool) {
+        if small {
+            let name = ["Playback speed", ""];
+            knob(ui, &mut self.speed, 0.05..=1.0, 0.05, "×", name, small);
+        } else {
+            heading(ui, "Die and table");
+        }
         let setup = &mut self.setup;
         let before = setup.style;
         ui.horizontal(|ui| {
@@ -269,25 +358,20 @@ impl Panel {
         actions.restart |= setup.style != before;
 
         let mut depth = setup.spec.pip_depth * 1e3;
-        let hint = "0 is an undrilled, fair die";
-        actions.restart |= knob(ui, &mut depth, 0.0..=1.6, 0.1, " mm", "Pip depth", hint);
+        let name = ["Pip depth", "0 is an undrilled, fair die"];
+        actions.restart |= knob(ui, &mut depth, 0.0..=1.6, 0.1, " mm", name, small);
         setup.spec.pip_depth = depth * 1e-3;
 
         let hint = "Multiplies the centre-of-mass offset. 1× is the real die, whose bias \
                     takes about a million rolls to see.";
         let load = &mut setup.spec.load;
-        actions.restart |= knob(ui, load, 1.0..=20.0, 1.0, "×", "Exaggerate imbalance", hint);
+        let name = ["Exaggerate imbalance", hint];
+        actions.restart |= knob(ui, load, 1.0..=20.0, 1.0, "×", name, small);
         let m = &mut setup.material;
-        actions.restart |= knob(
-            ui,
-            &mut m.restitution,
-            0.0..=0.8,
-            0.05,
-            "",
-            "Restitution",
-            "",
-        );
-        actions.restart |= knob(ui, &mut m.friction, 0.05..=1.0, 0.05, "", "Friction", "");
+        let name = ["Restitution", ""];
+        actions.restart |= knob(ui, &mut m.restitution, 0.0..=0.8, 0.05, "", name, small);
+        let name = ["Friction", ""];
+        actions.restart |= knob(ui, &mut m.friction, 0.05..=1.0, 0.05, "", name, small);
 
         let um = die.com * 1e6;
         note(
@@ -315,16 +399,33 @@ fn knob(
     range: std::ops::RangeInclusive<f64>,
     step: f64,
     unit: &str,
-    name: &str,
-    hint: &str,
+    [name, hint]: [&str; 2],
+    small: bool,
 ) -> bool {
-    let mut v = *value;
-    let mut response = ui.add(
-        Slider::new(&mut v, range)
-            .step_by(step)
-            .suffix(unit)
-            .text(name),
-    );
+    let shown = *value;
+    let mut v = shown;
+    let slider = Slider::new(&mut v, range).step_by(step);
+    let mut response = if small {
+        // Plain text for the number: a box to type in needs a keyboard, which
+        // phones do not open for a canvas.
+        ui.horizontal(|ui| {
+            let label = |ui: &mut Ui, width: f32, text: RichText| {
+                ui.allocate_ui(vec2(width, 32.0), |ui| {
+                    ui.set_min_width(width);
+                    ui.label(text.size(13.0));
+                });
+            };
+            label(ui, 132.0, RichText::new(name));
+            ui.spacing_mut().slider_width = (ui.available_width() - 68.0).max(60.0);
+            let response = ui.add(slider.show_value(false));
+            let decimals = if step < 0.1 { 2 } else { (step < 1.0) as usize };
+            label(ui, 56.0, RichText::new(format!("{shown:.decimals$}{unit}")));
+            response
+        })
+        .inner
+    } else {
+        ui.add(slider.suffix(unit).text(name))
+    };
     if !hint.is_empty() {
         response = response.on_hover_text(hint);
     }

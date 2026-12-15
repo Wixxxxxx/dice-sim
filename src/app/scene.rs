@@ -11,6 +11,13 @@ const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FOV: f32 = 0.50;
 /// Render at most this many pixels and scale up beyond it.
 const PIXEL_BUDGET: f32 = 1.8e6;
+/// Slow GPUs get fewer pixels, down to this.
+const LEAST_PIXELS: f32 = 0.2e6;
+/// Seconds per frame that count as slow. Phones saving power draw 30 a second
+/// whatever the load, which is fine.
+const SLOW_FRAME: f32 = 0.038;
+/// Frames to average over before deciding.
+const PACE_FRAMES: u32 = 24;
 const SAMPLES_MOVING: u32 = 3;
 const SAMPLES_STILL: u32 = 2;
 /// Frames to keep refining a still image before leaving the GPU alone.
@@ -46,7 +53,11 @@ impl Camera {
     }
 
     pub fn zoom(&mut self, scroll: f32) {
-        self.distance = (self.distance * (-scroll * 0.002).exp()).clamp(5.0, 60.0);
+        self.magnify((scroll * 0.002).exp());
+    }
+
+    pub fn magnify(&mut self, factor: f32) {
+        self.distance = (self.distance / factor).clamp(5.0, 60.0);
     }
 
     /// Ease towards the die. Snaps when close, so a still picture is exactly
@@ -127,6 +138,56 @@ pub struct Scene {
     frame: u32,
     still_frames: u32,
     last: Option<Uniforms>,
+    pace: Pace,
+    /// Pixels in the latest frame.
+    traced: f32,
+}
+
+/// Finds how many pixels this GPU can trace at a smooth frame rate.
+struct Pace {
+    budget: f32,
+    frames: u32,
+    seconds: f32,
+    /// Mean frame time at the last cut, or 0 before the first.
+    before: f32,
+    settled: bool,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            budget: PIXEL_BUDGET,
+            frames: 0,
+            seconds: 0.0,
+            before: 0.0,
+            settled: false,
+        }
+    }
+
+    /// A frame that traced `pixels` took this long.
+    fn report(&mut self, seconds: f32, pixels: f32) {
+        // A pause this long is a hidden tab or a stall, not the drawing.
+        if self.settled || seconds > 0.4 {
+            return;
+        }
+        self.frames += 1;
+        self.seconds += seconds;
+        if self.frames < PACE_FRAMES {
+            return;
+        }
+        let mean = self.seconds / self.frames as f32;
+        (self.frames, self.seconds) = (0, 0.0);
+        if mean < SLOW_FRAME {
+            return;
+        }
+        // If the last cut did not help, something else is slow.
+        if self.before > 0.0 && mean > 0.92 * self.before {
+            self.settled = true;
+            return;
+        }
+        self.before = mean;
+        self.budget = (self.budget.min(pixels) * 0.55).max(LEAST_PIXELS);
+    }
 }
 
 impl Scene {
@@ -235,7 +296,14 @@ impl Scene {
             frame: 0,
             still_frames: 0,
             last: None,
+            traced: PIXEL_BUDGET,
+            pace: Pace::new(),
         }
+    }
+
+    /// Report how long a frame with a moving die took.
+    pub fn pace(&mut self, seconds: f32) {
+        self.pace.report(seconds, self.traced);
     }
 
     /// Whether more frames would still improve the picture.
@@ -253,11 +321,12 @@ impl Scene {
         camera: &Camera,
         live: &Live,
     ) {
-        let scale = (PIXEL_BUDGET / (width * height) as f32).sqrt().min(1.0);
+        let scale = (self.pace.budget / (width * height) as f32).sqrt().min(1.0);
         let size = (
             ((width as f32 * scale) as u32).max(1),
             ((height as f32 * scale) as u32).max(1),
         );
+        self.traced = (size.0 * size.1) as f32;
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
             self.targets = Some(self.create_targets(device, size));
             self.last = None;
@@ -416,4 +485,34 @@ pub fn begin<'e>(
         color_attachments: &attachments,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run 2000 frames on a GPU whose frame time depends on the pixel count.
+    fn budget_for(seconds: impl Fn(f32) -> f32) -> f32 {
+        let mut pace = Pace::new();
+        for _ in 0..2000 {
+            pace.report(seconds(pace.budget), pace.budget);
+        }
+        pace.budget
+    }
+
+    #[test]
+    fn slow_gpus_trace_fewer_pixels_until_smooth() {
+        let seconds = |pixels: f32| (pixels * 6e-8).max(1.0 / 60.0);
+        let budget = budget_for(seconds);
+        assert!(budget < PIXEL_BUDGET && seconds(budget) < SLOW_FRAME);
+    }
+
+    #[test]
+    fn sharpness_is_kept_where_cutting_it_is_no_use() {
+        assert_eq!(budget_for(|_| 1.0 / 60.0), PIXEL_BUDGET);
+        // Phones saving power.
+        assert_eq!(budget_for(|_| 1.0 / 30.0), PIXEL_BUDGET);
+        // Held up by something other than pixels: one try, then leave it.
+        assert!(budget_for(|_| 0.1) >= 0.5 * PIXEL_BUDGET);
+    }
 }

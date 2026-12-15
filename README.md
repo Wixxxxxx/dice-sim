@@ -12,7 +12,7 @@ cargo run --release -- analyze --load 10 --rolls 100000
 cargo run --release -- snapshot out.png           # a picture, no window
 ```
 
-In the window, drag to orbit, scroll to zoom and press Space to throw.
+In the window, drag to orbit, scroll to zoom and press Space to throw. On a phone, pinch to zoom; the panel sits under the table and shows one section at a time.
 
 ### In a browser
 

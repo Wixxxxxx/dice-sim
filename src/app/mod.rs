@@ -13,7 +13,7 @@ use std::sync::Arc;
 use dice_sim::lab::{Lab, Setup};
 use web_time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{DeviceId, Touch, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
@@ -94,20 +94,29 @@ impl View {
         let mut rect = egui::Rect::NOTHING;
         let mut actions = panel::Actions::default();
         let output = egui.run_ui(input, |ui| {
-            egui::Panel::right("analysis")
-                .exact_size(panel::WIDTH)
+            let layout = panel::Layout::fit(ui.max_rect().size());
+            let side = if layout.below {
+                egui::Panel::bottom("analysis below")
+            } else {
+                egui::Panel::right("analysis")
+            };
+            side.exact_size(layout.size)
                 .resizable(false)
                 .show(ui, |ui| {
-                    actions = self.panel.show(ui, &self.lab, &self.live)
+                    actions = self.panel.show(ui, &self.lab, &self.live, layout.small)
                 });
             rect = ui.available_rect_before_wrap();
             let id = ui.scope_id().with("view");
             let view = ui.interact(rect, id, egui::Sense::drag());
-            let drag = view.drag_delta();
-            if drag != egui::Vec2::ZERO {
+            let pinch = ui.input(|i| i.multi_touch());
+            if let Some(pinch) = pinch.filter(|p| rect.contains(p.center_pos)) {
+                self.camera.magnify(pinch.zoom_delta);
+                let drag = pinch.translation_delta;
                 self.camera.orbit(drag.x, drag.y);
-            }
-            if view.hovered() {
+            } else if view.dragged() && pinch.is_none() {
+                let drag = view.drag_delta();
+                self.camera.orbit(drag.x, drag.y);
+            } else if view.hovered() {
                 self.camera.zoom(ui.input(|i| i.smooth_scroll_delta.y));
             }
             actions.throw |= ui.input(|i| i.key_pressed(egui::Key::Space));
@@ -248,6 +257,9 @@ impl Gpu {
     fn frame(&mut self) {
         let dt = self.last_frame.elapsed().as_secs_f64();
         self.last_frame = Instant::now();
+        if self.view.live.result.is_none() {
+            self.view.scene.pace(dt as f32);
+        }
         self.view.advance(dt);
 
         use wgpu::CurrentSurfaceTexture as Surface;
@@ -331,7 +343,19 @@ impl ApplicationHandler<Ready> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(gpu) = self.gpu.as_mut() else { return };
-        let _ = gpu.input.on_window_event(&gpu.window, &event);
+        let event = match event {
+            // In browsers every finger comes as its own device, and egui only
+            // sees a pinch when both fingers are on the same one.
+            WindowEvent::Touch(touch) => WindowEvent::Touch(Touch {
+                device_id: DeviceId::dummy(),
+                ..touch
+            }),
+            event => event,
+        };
+        // Answer input at once, even when redraws have slowed to a trickle.
+        if gpu.input.on_window_event(&gpu.window, &event).repaint {
+            gpu.window.request_redraw();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => gpu.resize(size.width, size.height),

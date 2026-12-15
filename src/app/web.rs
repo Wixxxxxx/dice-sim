@@ -19,6 +19,16 @@ use super::MAX_ROLLS;
 /// Pixels and rolls per message: a fraction of a second's work.
 const BATCH: u64 = 32;
 const MAX_WORKERS: usize = 16;
+/// Phones run out of memory, and get hot, long before they run out of cores.
+const MAX_WORKERS_PHONE: usize = 2;
+const MAX_ROLLS_PHONE: u64 = 2_000_000;
+
+/// Whether the main way to point is a finger.
+fn is_phone() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
 
 pub fn run() {
     console_error_panic_hook::set_once();
@@ -94,7 +104,12 @@ thread_local! {
 
 /// Start a new experiment on the workers, starting them too the first time.
 pub fn start_lab(setup: Setup) -> Arc<Lab> {
-    let lab = Arc::new(Lab::open(setup, MAX_ROLLS, true));
+    let rolls = if is_phone() {
+        MAX_ROLLS_PHONE
+    } else {
+        MAX_ROLLS
+    };
+    let lab = Arc::new(Lab::open(setup, rolls, true));
     POOL.with_borrow_mut(|pool| {
         // Batches in flight for the old lab finish and are forgotten with it.
         pool.lab = Some(lab.clone());
@@ -110,7 +125,12 @@ pub fn start_lab(setup: Setup) -> Arc<Lab> {
 
 fn hire(pool: &mut Pool) {
     let cores = web_sys::window().map_or(4.0, |w| w.navigator().hardware_concurrency());
-    let count = (cores as usize).saturating_sub(2).clamp(1, MAX_WORKERS);
+    let most = if is_phone() {
+        MAX_WORKERS_PHONE
+    } else {
+        MAX_WORKERS
+    };
+    let count = (cores as usize).saturating_sub(2).clamp(1, most);
     for _ in 0..count {
         let options = web_sys::WorkerOptions::new();
         options.set_type(web_sys::WorkerType::Module);

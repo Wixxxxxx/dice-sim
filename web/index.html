@@ -15,6 +15,7 @@
         margin: 0;
         height: 100%;
         overflow: hidden;
+        overscroll-behavior: none;
         background: #191919;
         color: #efefef;
         font: 16px/1.5 system-ui, sans-serif;
@@ -23,8 +24,12 @@
         display: block;
         width: 100vw;
         height: 100vh;
+        height: 100dvh; /* what the browser's bars leave on a phone */
         outline: none;
         touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
       }
       #message {
         position: fixed;
@@ -51,7 +56,7 @@
       if (!(await navigator.gpu?.requestAdapter())) {
         message.textContent =
           "This sim needs WebGPU, which is not available here. " +
-          "Try a current version of Chrome or Edge, or Safari 26 or later.";
+          "Try a current version of Chrome or Edge, or Safari 26 (iOS 26) or later.";
       } else {
         try {
           await init();
