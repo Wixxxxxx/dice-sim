@@ -2,6 +2,8 @@
 
 A die with drilled pips, thrown on a felt casino table, and an answer to the question it raises: does the drilling favour some faces, and does the simulation agree with the theory?
 
+**[Try it in your browser](https://wixxxxxx.github.io/dice-sim/)** (needs WebGPU: current Chrome or Edge, or Safari 26 and later)
+
 ![The window: a red acrylic die on green felt beside the basin maps and bias chart](docs/window.png)
 
 ```sh
