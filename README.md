@@ -32,6 +32,8 @@ The table below exaggerates that shift ten times, with 100,000 rolls per column.
 - **Released gently:** matches the exact theory. Compared one release at a time, simulation and theory name the same face for all 20,000 random orientations tested, so the differences in the table are sampling noise (standard error 0.0012 per face).
 - **Thrown:** the bias points the same way but is about twice as strong as the gentle theory says. There is no exact theory for this case; bouncing changes the strength, and the simulation measures it.
 
+At the real size of the shift, a million throws give 0.1642 for the 1 and 0.1697 for the 6 (± 0.0004), with κ = 0.37 ± 0.03. A fair die is ruled out (p ≈ 10⁻²⁵), and the undrilled control still looks fair (p = 0.50).
+
 ## Theory
 
 Let `c` be the centre of mass relative to the die's centre, `r` the fillet radius and `b` the half-width of the cube inside the fillets. With `n` the direction of down as seen from the die, the centre of mass is at height
